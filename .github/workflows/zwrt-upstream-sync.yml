@@ -90,6 +90,8 @@ jobs:
       use_cache: true
       repository: fxfall/ZWRT
       ref: master
+      # 每次自动编译成功后打一个 upstream-<sha8> 的 Release，手机上也能直接下
+      release_tag: upstream-${{ needs.check.outputs.short }}
     permissions:
       contents: write
 
