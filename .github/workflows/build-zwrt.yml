@@ -1,5 +1,7 @@
-# 放到你的 fork 仓库里，路径必须是 .github/workflows/build-zwrt.yml
-# 用法：仓库 Actions 页面 -> Build ZWRT (ZTE ZX279133) -> Run workflow -> 选机型 -> 跑完在 Artifacts 下载
+# 路径：.github/workflows/build-zwrt.yml
+# 触发方式：
+#   1) 手动：Actions -> Build ZWRT (ZTE ZX279133) -> Run workflow -> 选机型
+#   2) 复用：由 zwrt-upstream-sync.yml 通过 workflow_call 调用（编上游最新提交）
 name: Build ZWRT (ZTE ZX279133)
 
 on:
@@ -22,9 +24,39 @@ on:
         type: boolean
         default: true
       use_cache:
-        description: '启用 dl 与 ccache 缓存（第二次起快很多）'
+        description: '启用 dl 与 ccache 缓存'
         type: boolean
         default: true
+      repository:
+        description: '源码仓库（留空=本仓库；填 fxfall/ZWRT 则编上游）'
+        required: false
+        default: ''
+        type: string
+  workflow_call:
+    inputs:
+      device:
+        description: '目标机型'
+        required: false
+        default: zte_g7615
+        type: string
+      initramfs:
+        required: false
+        default: true
+        type: boolean
+      use_cache:
+        required: false
+        default: true
+        type: boolean
+      repository:
+        description: '源码仓库 owner/repo'
+        required: false
+        default: ''
+        type: string
+      ref:
+        description: '检出的分支/标签/提交'
+        required: false
+        default: ''
+        type: string
   push:
     tags:
       - 'v*'
@@ -34,19 +66,28 @@ permissions:
 
 jobs:
   build:
-    # 若 ubuntu-22.04 被标记弃用，把这行换成 ubuntu-24.04 即可
+    # 若 ubuntu-22.04 被标记弃用，换成 ubuntu-24.04 即可
     runs-on: ubuntu-22.04
     timeout-minutes: 330
     env:
       DEVICE: ${{ inputs.device || 'zte_g7615' }}
       INITRAMFS: ${{ inputs.initramfs == false && 'false' || 'true' }}
       USE_CACHE: ${{ inputs.use_cache == false && 'false' || 'true' }}
+      SRC_REPO: ${{ inputs.repository || github.repository }}
+      SRC_REF: ${{ inputs.ref || github.ref }}
 
     steps:
-      - name: 检出源码（含子模块）
+      - name: 检出源码
         uses: actions/checkout@v4
         with:
+          repository: ${{ env.SRC_REPO }}
+          ref: ${{ env.SRC_REF }}
           fetch-depth: 1
+
+      - name: 打印源码版本
+        run: |
+          echo "源码仓库: ${SRC_REPO}  引用: ${SRC_REF}"
+          git log -1 --pretty='commit %h  %ad  %s' --date=short
 
       - name: 释放磁盘空间
         run: |
@@ -70,7 +111,6 @@ jobs:
             python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync \
             scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd \
             zlib1g-dev zstd
-          # 检查必需工具是否齐全
           for t in gcc g++ make python3 rsync unzip git dtc flex bison awk; do
             command -v "$t" >/dev/null || { echo "::error::缺少工具 $t"; exit 1; }
           done
@@ -86,14 +126,12 @@ jobs:
           DEV="${DEVICE}"
           SUBCFG="CONFIG_TARGET_zte_zx279133_DEVICE"
 
-          # 先只选 SoC 与 subtarget，让 kconfig 生成完整的机型符号表
           cat > .config <<'EOF'
           CONFIG_TARGET_zte=y
           CONFIG_TARGET_zte_zx279133=y
           EOF
           make defconfig
 
-          # 兼容两种符号写法：原样保留短横线 / 短横线换成下划线
           SYM=""
           for c in "${SUBCFG}_${DEV}" "${SUBCFG}_$(echo "$DEV" | tr -- '-.' '__')"; do
             if grep -qE "^(${c}=y|# ${c} is not set)" .config; then SYM="$c"; break; fi
@@ -105,23 +143,19 @@ jobs:
           fi
           echo "机型符号 = $SYM"
 
-          # 取消其它机型，只保留目标机型
           sed -i -E "s/^${SUBCFG}_[A-Za-z0-9_.-]+=y/# &/" .config || true
           sed -i "s/^# ${SYM} is not set/${SYM}=y/" .config || true
           grep -q "^${SYM}=y" .config || echo "${SYM}=y" >> .config
 
-          # 可选：initramfs
           if [ "${INITRAMFS}" = "true" ]; then
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y" >> .config
           fi
-          # ccache（缓存开关打开时）
           if [ "${USE_CACHE}" = "true" ]; then
             echo "CONFIG_CCACHE=y" >> .config
             echo "CCACHE_DIR=${HOME}/.ccache" >> "$GITHUB_ENV"
             echo "CCACHE_MAXSIZE=2G" >> "$GITHUB_ENV"
           fi
 
-          # 复核：defconfig 后目标机型必须仍然是 y
           make defconfig
           grep -q "^${SYM}=y" .config || { echo "::error::配置未生效，${SYM}"; exit 1; }
           echo "---------- 最终 target 配置 ----------"
@@ -153,14 +187,12 @@ jobs:
             if make download -j"$(nproc)" 2>&1 | tail -n 50; then break; fi
             sleep 15
           done
-          # 收尾：单线程补齐缺失的 tarball，直到全部通过
           make download -j1 V=s 2>&1 | tail -n 80
 
       - name: 编译
         run: |
           set -o pipefail
           make -j"$(nproc)" 2>&1 | tee build.log
-          # 若失败，用单线程重跑一次以便定位（缓存已就绪，通常很快）
           if [ "${PIPESTATUS[0]}" -ne 0 ]; then
             echo "::warning::并行编译失败，单线程重试定位"
             make -j1 V=s 2>&1 | tee -a build.log
