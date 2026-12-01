@@ -1,0 +1,121 @@
+# 路径：.github/workflows/zwrt-upstream-sync.yml
+# 作用：每天定时检查 fxfall/ZWRT 的 master 有没有新提交，有就自动编一版固件
+# 去重方式：编译成功后把上游 commit 写进 ci/last-upstream-build.txt，下次比对同一个值就跳过
+name: ZWRT 上游更新自动编译
+
+on:
+  schedule:
+    # UTC 19:00 = 北京时间次日 03:00（GitHub 定时任务只认 UTC，且高峰期可能延迟几分钟到几十分钟）
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+    inputs:
+      device:
+        description: '目标机型'
+        required: true
+        default: zte_g7615
+        type: choice
+        options:
+          - zte_g7615
+          - zte_g7615av5
+          - zte_f7005mv3
+          - star_sg350h
+          - zte_zxslc-sr1010
+          - zte_zxslc-sr1010-max
+      force:
+        description: '上游没更新也强制编一版'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: zwrt-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: 检查上游提交
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      changed: ${{ steps.chk.outputs.changed }}
+      sha: ${{ steps.chk.outputs.sha }}
+      short: ${{ steps.chk.outputs.short }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 比对上游 master 与上次编译的 commit
+        id: chk
+        run: |
+          set -euo pipefail
+          UP_SHA=$(git ls-remote https://github.com/fxfall/ZWRT refs/heads/master | awk '{print $1}')
+          LAST_SHA=$(cat ci/last-upstream-build.txt 2>/dev/null | tr -d '[:space:]' || true)
+          [ -z "$LAST_SHA" ] && LAST_SHA="none"
+          SHORT=${UP_SHA:0:8}
+          echo "上游 fxfall/ZWRT@master = $UP_SHA"
+          echo "上次编译             = $LAST_SHA"
+
+          if [ "$UP_SHA" = "$LAST_SHA" ] && [ "${{ inputs.force }}" != "true" ]; then
+            echo "上游没有新提交，跳过编译"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "检测到需要编译：$SHORT"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "sha=$UP_SHA"   >> "$GITHUB_OUTPUT"
+          echo "short=$SHORT"  >> "$GITHUB_OUTPUT"
+
+      - name: 写摘要
+        run: |
+          {
+            echo "### ZWRT 上游检查"
+            echo ""
+            echo "- 上游 commit：\`${{ steps.chk.outputs.short }}\`"
+            echo "- 是否需要编译：\`${{ steps.chk.outputs.changed }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: 编译固件
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    # 直接复用 build-zwrt.yml，源码取自上游仓库的最新 master
+    uses: ./.github/workflows/build-zwrt.yml
+    with:
+      device: ${{ inputs.device || 'zte_g7615' }}
+      initramfs: true
+      use_cache: true
+      repository: fxfall/ZWRT
+      ref: master
+    permissions:
+      contents: write
+
+  mark:
+    name: 记录本次已编译的 commit
+    needs: [check, build]
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 提交 marker
+        run: |
+          set -euo pipefail
+          mkdir -p ci
+          echo "${{ needs.check.outputs.sha }}" > ci/last-upstream-build.txt
+          git config user.name  "zwrt-bot"
+          git config user.email "zwrt-bot@users.noreply.github.com"
+          if git diff --quiet -- ci/last-upstream-build.txt; then
+            echo "marker 未变化，无需提交"
+            exit 0
+          fi
+          git add ci/last-upstream-build.txt
+          git commit -m "ci: 记录已编译上游版本 ${{ needs.check.outputs.short }} [skip ci]"
+          git push origin HEAD:${GITHUB_REF_NAME:-master}
