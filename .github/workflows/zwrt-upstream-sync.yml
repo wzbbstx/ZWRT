@@ -21,6 +21,8 @@ on:
           - star_sg350h
           - zte_zxslc-sr1010
           - zte_zxslc-sr1010-max
+          - cmdc_hx5-9salite
+          - skyworth_sk-d849n-cu
       force:
         description: '上游没更新也强制编一版'
         type: boolean
