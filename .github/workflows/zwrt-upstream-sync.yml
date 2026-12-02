@@ -12,7 +12,7 @@ on:
       device:
         description: '目标机型'
         required: true
-        default: star_sg350h
+        default: zte_f7005mv3
         type: choice
         options:
           - zte_g7615
@@ -87,7 +87,7 @@ jobs:
     # 直接复用 build-zwrt.yml，源码取自上游仓库的最新 master
     uses: ./.github/workflows/build-zwrt.yml
     with:
-      device: ${{ inputs.device || 'zte_g7615' }}
+      device: ${{ inputs.device || 'zte_f7005mv3' }}
       initramfs: true
       use_cache: true
       repository: fxfall/ZWRT
