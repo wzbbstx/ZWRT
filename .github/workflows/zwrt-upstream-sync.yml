@@ -12,7 +12,7 @@ on:
       device:
         description: '目标机型'
         required: true
-        default: zte_g7615
+        default: star_sg350h
         type: choice
         options:
           - zte_g7615
