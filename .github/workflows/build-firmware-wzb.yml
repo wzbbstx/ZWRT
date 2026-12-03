@@ -308,14 +308,16 @@ jobs:
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
-
+          # 发行名称固定为风之痕--VERSION="${BASE}-${DIST_NAME}-${STAMP}"
+          DIST_NAME="风之痕"
+          
           STAMP=$(date +%y%m%d-%H%M)
           BASE=$(grep -m1 '^CONFIG_VERSION_NUMBER=' .config | cut -d= -f2- | tr -d '"' || true)
           if [ -z "$BASE" ]; then
             BASE=$(sed -n 's/^VERSION_NUMBER:=\$(if \$(VERSION_NUMBER),\$(VERSION_NUMBER),\([^)]*\))/\1/p' include/version.mk | head -1)
           fi
           [ -n "$BASE" ] || BASE=SNAPSHOT
-          VERSION="${BASE}-${STAMP}"
+          VERSION="${BASE}-${DIST_NAME}-${STAMP}"
 
           sed -i '/^CONFIG_VERSION_NUMBER=/d; /^CONFIG_VERSION_FILENAMES=/d' .config
           printf 'CONFIG_VERSION_NUMBER="%s"\nCONFIG_VERSION_FILENAMES=y\n' "$VERSION" >> .config
