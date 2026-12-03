@@ -1,4 +1,4 @@
-name: Build Firmware-bywzb
+name: 每日凌晨4点自动编译ZWRT固件
 
 on:
   # 定时自动编译：默认每两天一次（UTC 偶数日 20:00 = 北京时间次日 04:00）
